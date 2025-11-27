@@ -1,0 +1,13 @@
+{
+  "env": { "es2021": true, "node": true },
+  "extends": ["eslint:recommended"],
+  "parserOptions": { "ecmaVersion": 2022, "sourceType": "module" },
+  "rules": {
+    "no-unused-vars": "warn",
+    "no-undef": "warn",
+    "no-extra-semi": "warn",
+    "eqeqeq": "warn",
+    "no-empty": "warn",
+    "no-unreachable": "warn"
+  }
+}
