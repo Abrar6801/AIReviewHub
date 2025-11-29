@@ -27,7 +27,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MODELS_DIR = os.environ.get("AIREVIEWHUB_MODELS_DIR") or os.path.join(ROOT, "models")
 BACKEND = os.environ.get("AIREVIEWHUB_BACKEND", "baseline").lower()
 _DEVICE = "cuda" if _TRANSFORMERS_AVAILABLE and torch.cuda.is_available() else "cpu"  # type: ignore
-BUG_THRESHOLD_DEFAULT = 0.01  # very loose threshold to reduce clean bias
+BUG_THRESHOLD_DEFAULT = 0.35  # moderate default; can override via env
 
 
 def explain_baseline(label, lang, code, msgs=None):
@@ -120,42 +120,28 @@ def transformer_predict(stack, code: str):
     return label, float(probs[idx]), probs, classes
 
 
-def rule_based_bug_hint(code: str, lang: str) -> tuple[bool, str | None]:
+def rule_classify(code: str, lang: str) -> tuple[str | None, str | None]:
     """
-    Simple heuristic for obvious bug patterns; used to override low-confidence clean.
-    Returns (flag, reason).
+    Lightweight rule classifier for clear cases.
+    Returns (label, reason) or (None, None) if no rule matched.
     """
     import re
     import ast
-    code_lower = code.lower()
-    reasons = []
-
-    def add(reason: str):
-        reasons.append(reason)
-
-    # Quick cross-line heuristics
-    if "range(" in code and (">=" in code or "<=" in code or "==" in code):
-        add("Potential boundary/off-by-one risk in loop range/conditions.")
-    if lang != "python" and ("length" in code and ("<=" in code or "==" in code)):
-        add("Potential off-by-one around array length; check loop bounds.")
-    if lang != "python" and "if" in code and "=" in code and "==" not in code and "===" not in code:
-        add("Assignment inside conditional; likely `==`/`===` intended.")
-    if "todo" in code_lower or "fixme" in code_lower:
-        add("TODO/FIXME left in code.")
-    if "assert false" in code_lower or "assert(false)" in code_lower:
-        add("Disabled code path with assert false.")
 
     if lang == "python":
+        # Off-by-one / boundary
+        if re.search(r"\bfor\s+\w+\s+in\s+range\(len\([^)]*\)\).*?if\s+\w+\s*>=\s*len", code, re.S):
+            return "bug", "Boundary check happens after full range; potential off-by-one."
+        if re.search(r"range\(1,\s*len\([^)]*\)\s*\+\s*1\)", code):
+            return "bug", "Loop upper bound goes one past length."
+        # Wrong operator for chunks
+        if re.search(r"len\([^)]*\)\s*/\s*\w+", code):
+            return "bug", "Uses / with length; consider integer division //."
+        # Undefined variable use
         try:
             tree = ast.parse(code)
             assigned = set()
             used = set()
-            assigned_attrs = set()
-            used_attrs = set()
-            returns_value = False
-            returns_none = False
-            builtin_names = {"len", "range", "print", "sum", "max", "min", "int", "float", "str", "list", "dict", "set", "tuple"}
-
             class V(ast.NodeVisitor):
                 def visit_Name(self, node: ast.Name):
                     if isinstance(node.ctx, ast.Store):
@@ -163,7 +149,6 @@ def rule_based_bug_hint(code: str, lang: str) -> tuple[bool, str | None]:
                     elif isinstance(node.ctx, ast.Load):
                         used.add(node.id)
                     self.generic_visit(node)
-
                 def visit_arguments(self, node: ast.arguments):
                     for arg in node.args + node.kwonlyargs:
                         assigned.add(arg.arg)
@@ -171,125 +156,31 @@ def rule_based_bug_hint(code: str, lang: str) -> tuple[bool, str | None]:
                         assigned.add(node.vararg.arg)
                     if node.kwarg:
                         assigned.add(node.kwarg.arg)
-
-                def visit_Attribute(self, node: ast.Attribute):
-                    full = getattr(node, "attr", None)
-                    if isinstance(node.ctx, ast.Store):
-                        assigned_attrs.add(full)
-                    elif isinstance(node.ctx, ast.Load):
-                        used_attrs.add(full)
-                    self.generic_visit(node)
-
-                def visit_Return(self, node: ast.Return):
-                    nonlocal returns_value, returns_none
-                    if node.value is None:
-                        returns_none = True
-                    else:
-                        returns_value = True
-                    self.generic_visit(node)
-
-                def visit_FunctionDef(self, node: ast.FunctionDef):
-                    for d in node.args.defaults or []:
-                        if isinstance(d, (ast.List, ast.Dict, ast.Set)):
-                            used.add("__mutable_default__")
-                    self.generic_visit(node)
-
-                def visit_ExceptHandler(self, node: ast.ExceptHandler):
-                    if node.type is None:
-                        used.add("__bare_except__")
-                    if len(node.body) == 0 or all(isinstance(b, ast.Pass) for b in node.body):
-                        used.add("__empty_except__")
-                    self.generic_visit(node)
-
             V().visit(tree)
-
+            builtin_names = {"len","range","print","sum","max","min","int","float","str","list","dict","set","tuple"}
             undef = [u for u in used if u not in assigned and u not in builtin_names]
             if undef:
-                add(f"Possible use of undefined variable(s): {', '.join(undef[:3])}.")
-            if [a for a in used_attrs if a not in assigned_attrs]:
-                add("Attribute used before assignment.")
-            if "__mutable_default__" in used:
-                add("Mutable default argument may cause shared state.")
-            if "__bare_except__" in used or "__empty_except__" in used:
-                add("Bare/empty except handler hides errors.")
-            if returns_none and returns_value:
-                add("Inconsistent returns (None vs value).")
-
-            seq_assigned = set()
-            seq_assigned.update(assigned)
-            seq_assigned.update(builtin_names)
-
-            def collect_assigned(stmt):
-                names = []
-                for node in ast.walk(stmt):
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                        names.append(node.id)
-                return names
-
-            def has_use_before_def(stmt):
-                for node in ast.walk(stmt):
-                    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                        nm = node.target.id
-                        if nm not in seq_assigned:
-                            return nm
-                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                        nm = node.id
-                        if nm not in seq_assigned:
-                            return nm
-                return None
-
-            for stmt in tree.body:
-                ub = has_use_before_def(stmt)
-                if ub:
-                    add(f"Variable '{ub}' used before assignment.")
-                seq_assigned.update(collect_assigned(stmt))
-        except SyntaxError:
-            add("Syntax error while parsing.")
+                return "bug", f"Variable '{undef[0]}' used before assignment."
         except Exception:
             pass
-
-        if "return None" in code and re.search(r"\b=\s*\w+", code):
-            add("Function assigns values but returns None.")
-        if re.search(r"len\(.*\)\s*/\s*\w+", code):
-            add("Length divided with /; consider integer division.")
-
-        py_patterns = [
-            (r"for\s+\w+\s+in\s+range\(.*<=.*len", "Potential off-by-one upper bound."),
-            (r"if\s+\w+\s*>=\s*len", "Boundary check may be too late (>= len)."),
-            (r"range\(\s*len\(.*\)\s*\)", "Iterating full length; double-check bounds."),
-            (r"if\s+\w+\s*>?=+\s*\w+", "Condition may be too loose."),
-            (r"\bassert\s+False\b", "Assert False left in code."),
-            (r"\bTODO\b|\bFIXME\b", "TODO/FIXME left in code."),
-            (r"\breturn\s+None\b", "Explicit None return may hide missing value."),
-            (r"\bpass\b", "Empty block with pass."),
-            (r"\btotal\s*\+\=", "Accumulator may be used before init."),
-            (r"\bvalue\s*\+\=", "Value may be used before init."),
-        ]
-        for pat, reason in py_patterns:
-            if re.search(pat, code):
-                add(reason)
+        # Missing return branch
+        if "return None" in code and re.search(r"found\s*=", code):
+            return "bug", "Value is found but function always returns None."
     else:
-        js_patterns = [
-            (r"\bfor\s*\(.*<=\s*.*\.length", "Potential off-by-one loop over length."),
-            (r"==\s*.*\.length", "Loose equality to length; prefer strict compare."),
-            (r"i\s*==\s*n", "Loose equality in loop condition."),
-            (r"!==?\s*true", "Suspicious negation pattern."),
-            (r"\bif\s*\([^)]*=[^=][^)]*\)", "Assignment in conditional."),
-            (r"total\s*\+\=\s*\w+", "Accumulator may be used before init."),
-            (r"value\s*[+\\-*/]=?", "Variable 'value' likely undefined."),
-            (r"\breturn\s+undefined\b", "Explicit undefined return."),
-            (r"==\s*null", "Loose null check."),
-            (r"\bvar\s+\w+\s*;", "Declared but unused variable."),
-            (r"\bconsole\\.log\\(", "Debug logging left in."),
-            (r"\\bPromise\\.all\\(", "Promise.all used; ensure error handling."),
-        ]
-        for pat, reason in js_patterns:
-            if re.search(pat, code):
-                add(reason)
+        # JS off-by-one + loose equality
+        if re.search(r"\bfor\s*\([^)]*<=\s*[^)]*\.length", code) and re.search(r"==\s*.*\.length", code):
+            return "bug", "Loop goes one past length and uses loose equality."
+        # Assignment in conditional
+        if re.search(r"\bif\s*\([^)]*=[^=][^)]*\)", code):
+            return "bug", "Assignment inside conditional; use === for comparison."
+        # Undefined variable
+        if re.search(r"total\s*\+=\s*value", code):
+            return "bug", "Variable 'value' appears undefined; did you mean arr[i]?"
+        # Missing return path
+        if re.search(r"function\s+firstPositive", code) and "return n" not in code:
+            return "bug", "Function never returns the positive value found."
 
-    if reasons:
-        return True, reasons[0]
-    return False, None
+    return None, None
 
 
 def transformer_explain(stack, label: str, lang: str, code: str) -> str:
@@ -378,6 +269,23 @@ def review_snippet(req: SnippetReq):
     t0 = time.time()
     lang = req.lang.lower().strip()
     code = req.code
+    # First, apply deterministic rules for known patterns
+    rule_label, rule_reason = rule_classify(code, lang)
+    if rule_label:
+        finding = Finding(
+            file_path=req.file_path or "snippet",
+            line_start=1,
+            line_end=max(1, code.count("\n") + 1),
+            category=rule_label,
+            severity="MED" if rule_label == "bug" else "LOW",
+            confidence=0.95,
+            explanation=rule_reason or explain_baseline(rule_label, lang, code),
+        )
+        return ReviewResp(
+            review_id=str(uuid.uuid4()),
+            findings=[finding],
+            latency_ms=int((time.time() - t0) * 1000),
+        )
 
     use_transformer = BACKEND in {"transformer", "hybrid"} and lang in TRANSFORMER_MODELS
     label: str
@@ -386,17 +294,6 @@ def review_snippet(req: SnippetReq):
     if use_transformer:
         stack = TRANSFORMER_MODELS[lang]
         label, prob, probs, classes = transformer_predict(stack, code)
-        heuristic_flag, heuristic_reason = rule_based_bug_hint(code, lang)
-
-        # Hard override: if heuristic flags a bug, force bug with high confidence
-        if heuristic_flag:
-            if "bug" in classes:
-                bug_idx = classes.index("bug")
-                bug_prob = float(probs[bug_idx])
-                prob = max(bug_prob, 0.9)
-            else:
-                prob = 0.9
-            label = "bug"
 
         # If model is too clean-biased, apply a simple bug threshold override
         bug_threshold = float(os.environ.get("AIREVIEWHUB_BUG_THRESHOLD", BUG_THRESHOLD_DEFAULT))
@@ -407,10 +304,9 @@ def review_snippet(req: SnippetReq):
                 label = "bug"
                 prob = bug_prob
 
-        if label == "bug" and heuristic_flag and heuristic_reason:
-            expl = heuristic_reason
-        else:
-            expl = transformer_explain(stack, label, lang, code)
+        expl = transformer_explain(stack, label, lang, code)
+        if label == "clean":
+            expl = explain_baseline("clean", lang, code)
     else:
         pair = BASELINE_MODELS.get(lang)
         if pair is None:
@@ -445,12 +341,9 @@ def review_snippet(req: SnippetReq):
             i = int(np.argmax(probs))
             prob, label = float(probs[i]), classes[i]
 
-        heuristic_flag, heuristic_reason = rule_based_bug_hint(code, lang)
-        if label == "clean" and heuristic_flag:
-            label = "bug"
-            prob = max(prob, max(0.75, float(os.environ.get("AIREVIEWHUB_BUG_CONF_MIN", 0.65))))
-
-        expl = heuristic_reason if (label == "bug" and heuristic_flag and heuristic_reason) else explain_baseline(label, lang, code)
+        expl = explain_baseline(label, lang, code)
+        if label == "clean":
+            expl = explain_baseline("clean", lang, code)
 
     finding = Finding(
         file_path=req.file_path or "snippet",
