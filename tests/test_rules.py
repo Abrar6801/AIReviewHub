@@ -205,3 +205,70 @@ class TestEdgeCases:
             assert {"line", "end_line", "message", "category",
                     "severity", "tool", "rule_id", "confidence"} <= set(f)
             assert f["tool"] == "rules"
+
+
+# ─── Literal masking ────────────────────────────────────────────────────────────
+
+class TestLiteralMasking:
+    """The rules are regexes over text, so without masking they match inside
+    strings and comments. Measured on this repo's own pull request, that
+    reported the rule patterns in main.py and the fixtures in this file as
+    off-by-one bugs."""
+
+    def test_pattern_inside_a_python_string_is_not_flagged(self):
+        code = 'p = re.compile(r"range(len(x) - 1)")\n'
+        assert run_rules(code, "python") == []
+
+    def test_pattern_inside_a_python_comment_is_not_flagged(self):
+        code = "# beware of range(len(x) - 1) here\nx = 1\n"
+        assert run_rules(code, "python") == []
+
+    def test_pattern_inside_a_docstring_is_not_flagged(self):
+        code = 'def f():\n    """Avoid range(len(x) - 1)."""\n    return 1\n'
+        assert run_rules(code, "python") == []
+
+    def test_real_code_next_to_a_masked_string_is_still_flagged(self):
+        code = 'note = "range(len(x) - 1)"\nfor i in range(len(arr) - 1):\n    pass\n'
+        hits = _by_id(run_rules(code, "python"), "py-off-by-one-range-len")
+        assert len(hits) == 1
+        assert hits[0]["line"] == 2, "line numbers must survive masking"
+
+    def test_masking_preserves_length_and_line_count(self):
+        from model.service.main import _mask_literals
+        code = 'a = "one"\n# two\nb = 3\n'
+        masked = _mask_literals(code, "python")
+        assert len(masked) == len(code)
+        assert masked.count("\n") == code.count("\n")
+
+    def test_unparseable_python_is_left_alone(self):
+        from model.service.main import _mask_literals
+        code = "def f(:\n  'unclosed\n"
+        assert _mask_literals(code, "python") == code
+
+    def test_js_pattern_inside_a_string_is_not_flagged(self):
+        code = 'const msg = "for (i = 0; i <= arr.length; i++)";\n'
+        assert _by_id(run_rules(code, "javascript"), "js-off-by-one-length") == []
+
+    def test_js_pattern_inside_a_line_comment_is_not_flagged(self):
+        code = "// var x = 1;\nconst y = 2;\n"
+        assert _by_id(run_rules(code, "javascript"), "js-var") == []
+
+    def test_js_pattern_inside_a_block_comment_is_not_flagged(self):
+        code = "/* var x = 1; */\nconst y = 2;\n"
+        assert _by_id(run_rules(code, "javascript"), "js-var") == []
+
+    def test_js_real_code_after_a_comment_is_still_flagged(self):
+        code = "// nothing here\nvar y = 2;\n"
+        hits = _by_id(run_rules(code, "javascript"), "js-var")
+        assert hits and hits[0]["line"] == 2
+
+    def test_rule_needing_literals_still_sees_them(self):
+        """js-typeof-object-null exists to inspect a quoted type name, so it
+        opts out of masking via needs_literals."""
+        code = 'if (typeof obj === "object") { obj.m(); }\n'
+        assert _by_id(run_rules(code, "javascript"), "js-typeof-object-null")
+
+    def test_only_the_opted_out_rule_sees_literals(self):
+        opted = [r.id for r in _RULES if r.needs_literals]
+        assert opted == ["js-typeof-object-null"], \
+            "adding needs_literals to a rule reintroduces string false positives"

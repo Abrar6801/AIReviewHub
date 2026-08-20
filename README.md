@@ -8,6 +8,44 @@ The project is organized in **phases** that correspond to a typical ML system li
 
 ---
 
+## Pull request review
+
+The analysis runs as a GitHub Action and posts findings as inline review
+comments on the lines a pull request actually changed.
+
+```yaml
+# .github/workflows/pr-review.yml — runs on every push to a PR
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+```
+
+Run it by hand against any PR:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) python -m model.review.pr \
+    --repo owner/name --pr 42 --dry-run
+```
+
+**Files are analysed whole; comments are scoped to changed lines.** A diff hunk
+is a fragment with its imports missing, which is precisely what caused an 80%
+false positive rate before it was fixed. Fetching the full file restores that
+context, and `scope_to_diff()` then drops anything the pull request did not
+touch. Context for accuracy, diff scope for relevance.
+
+Other behaviour worth knowing:
+
+- Posts one review, not one notification per finding.
+- Reruns delete this tool's earlier comments before posting, so pushing three
+  times does not triple them. Human comments are never touched.
+- `event: "COMMENT"`, never `REQUEST_CHANGES` — a static analyser informs a
+  reviewer, it does not block a merge.
+- Only `bug`-category findings become inline comments; style notes are collapsed
+  into the review body.
+- Test, vendor and generated paths are skipped.
+
+---
+
 ## Measured results
 
 The numbers below come from `evals/run_pipeline_eval.py`, which scores the

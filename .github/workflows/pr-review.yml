@@ -1,0 +1,72 @@
+name: AI Code Review
+
+# `pull_request`, deliberately NOT `pull_request_target`.
+#
+# pull_request_target runs with a write-scoped token in the context of the base
+# repository while checking out the pull request's code. Combined with any step
+# that executes PR-controlled content, that is a well-known privilege-escalation
+# path. `pull_request` gives fork PRs a read-only token, so a fork cannot make
+# this workflow post on its behalf — reviews are posted on same-repo branches,
+# which is the case this is for.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**.py"
+      - "**.js"
+      - "**.jsx"
+      - "**.mjs"
+      - "**.cjs"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  # A new push supersedes an in-flight review of the same PR.
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Review changed lines
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          # Full history is not needed; the diff comes from the API.
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # Installed from the registry at a pinned version rather than from the
+      # pull request's package.json, so a PR cannot introduce install scripts
+      # into this job.
+      - name: Install ESLint
+        run: npm install -g eslint@8.57.0
+
+      - name: Install analysis dependencies
+        run: pip install -r requirements.txt
+
+      - name: Review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # No LLM call in CI: explanations would add latency and cost without
+          # changing which lines are flagged.
+          AIREVIEWHUB_BACKEND: static
+        run: |
+          python -m model.review.pr \
+            --local-root . \
+            --max-comments 25 \
+            ${{ github.event.pull_request.head.repo.fork && '--dry-run' || '' }}
