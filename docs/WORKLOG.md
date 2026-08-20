@@ -237,3 +237,138 @@ Left as-is; subsequent updates are committed separately.
 - Cached responses still replay the original `latency_ms`.
 - `category` in the frontend zod schema still lacks the `.catch()` that
   `severity` has.
+
+---
+---
+
+# P1 + P2 Implementation — Work Log
+
+Branch: `chore/p1-implementation` (stacked on `chore/p0-hardening`)
+
+## Decisions taken up front
+
+Four questions were answered before starting, because each changed the work:
+
+| Question | Chosen | Consequence |
+|---|---|---|
+| How to build the eval set | Mine real repos via GitHub API | 164 real functions with per-row provenance |
+| Live Groq calls | Mock only | No quota used, no code sent externally; injection defenses fully testable with a stub |
+| Ruff vs pylint | Replace pylint | ~34x faster analysis; some pylint-only checks lost |
+| Licence | MIT | `LICENSE` + `NOTICE.md` propagating third-party terms |
+
+## The result that mattered most
+
+The golden eval set justified itself on its first run. Measuring the pipeline
+that actually serves requests showed **80.5% of working library code drew a
+bug-severity finding**. The cause was the same class of failure that destroyed
+the `clean` label during dataset construction: analysers that assume a whole
+module, applied to function-level extracts.
+
+Fixing it took ~40 lines. The measurement to find it took the whole harness.
+That asymmetry is the argument for building the harness.
+
+    false positive rate   80.5%  ->  4.9%
+    detection rate       100.0%  -> 100.0%   (unchanged — the fix was narrow)
+    line accuracy         90.0%  ->  90.0%
+
+## Errors encountered (continued)
+
+### E5 — Suppressing rules on tool *resolution* rather than tool *success*
+
+**Symptom:** `test_loose_equality_returns_bug` failed after the rule registry
+landed.
+
+**Diagnosis:** the new supersession logic marked ESLint "available" because
+`_resolve_eslint()` returned a path. Under WSL that path was the Windows `.cmd`
+shim, which fails at exec time with `Exec format error`. So ESLint contributed
+nothing *and* suppressed the fallback rule — a broken analyser silently removed
+coverage instead of degrading to it.
+
+**Resolution:** `run_ruff` and `run_eslint` now return `None` for "did not run",
+distinct from `[]` for "ran, found nothing". Availability means a report was
+produced. Also guarded the `.cmd` shim behind `sys.platform == "win32"`.
+
+This was the most valuable test failure of the session: the bug inverted the
+graceful-degradation property the fallback exists to provide.
+
+### E6 — ESLint 85x slower under WSL
+
+**Symptom:** `test_latency_is_reasonable` failed; ESLint took 5.87 s per call.
+
+**Diagnosis:** measured to isolate the cause rather than loosening the
+assertion — `node -e '0'` runs in 0.037 s, the same ESLint copied to a native
+Linux path runs in 0.072 s, and from `/mnt/c` it takes 6.13 s. It is WSL's 9P
+filesystem crossing the Windows boundary, not ESLint and not the code change.
+
+**Resolution:** added `AIREVIEWHUB_ESLINT_PATH`, a legitimate deployment knob
+that also makes the slow path avoidable when testing. The assertion was left
+untouched.
+
+### E7 — An incomplete `cp -r` produced a misleading green test run
+
+**Symptom:** the suite passed "with ESLint working", but ESLint was actually
+erroring with `Cannot find module '@eslint/eslintrc'`.
+
+**Diagnosis:** the earlier `cp -r` of `node_modules` had exited non-zero and
+copied only part of the tree. The tests still passed because the fallback rules
+covered the assertions — a real pass, but not the one being claimed.
+
+**Resolution:** re-copied via `tar`, verified `eslint --version`, and re-ran.
+With ESLint genuinely running, the measured false-positive rate was *worse*
+(80.5% vs 59%), because ESLint's `no-undef` has the same fragment problem as
+pyflakes. The corrected environment produced the finding.
+
+### E8 — The new CI gate failed in CI's own configuration
+
+**Symptom:** the eval gate passed locally and would have failed on GitHub.
+
+**Diagnosis:** CI's Python job installs no Node, so ESLint never resolves.
+Measured in that configuration: JavaScript detection **30%**, overall 65%,
+below the 85% floor.
+
+**Assessment — this is a product finding, not a CI quirk.** JavaScript coverage
+depends on ESLint far more than Python's depends on ruff: pyflakes runs
+in-process and cannot go missing, so Python detection is 100% either way.
+
+**Resolution:** CI now installs Node before the eval step, so the gate measures
+the configuration the Docker image ships. Recorded as D11 in `docs/DECISIONS.md`
+with the numbers, and an open item proposing oxlint to remove the Node
+dependency the way ruff removed the pylint subprocess.
+
+### E9 — Two wrong symbol names in one edit
+
+**Symptom:** `transformer_train.py` referenced `DATASETS` and `load_jsonl`,
+neither of which exists in that module (`DATASETS_DIR`, and no such helper).
+
+**Resolution:** caught by `py_compile` and a targeted grep of the module's own
+constants before running anything. Replaced with an inline read of the split.
+Cheap because it was checked immediately rather than at the end.
+
+### E10 — Working directory leaked between commands
+
+**Symptom:** a `cd frontend` persisted, so a later verification ran flake8 and
+pytest against paths that did not exist; both reported nothing while the commit
+proceeded.
+
+**Resolution:** re-ran the gates from the repo root — they were green, so the
+commit stood. Subsequent commands use absolute paths.
+
+## Verification
+
+| Gate | P0 end | P1/P2 end |
+|---|---|---|
+| `pytest tests/` | 60 | **110** |
+| `flake8 model/ scripts/ evals/ tests/` | exit 0 (2 dirs) | **exit 0 (4 dirs)** |
+| Pipeline false positive rate | not measured | **4.9%** |
+| Pipeline detection rate | not measured | **100%** |
+| Review latency, sample snippet | 698 ms | **56 ms** |
+| Serving dependencies | 9 | 9 (pylint swapped for ruff) |
+| train/test overlap | 33 | **0** |
+
+## Environment caveats, for anyone reproducing
+
+- ESLint from `/mnt/c` under WSL is ~85x slower than on a native Linux path.
+  Set `AIREVIEWHUB_ESLINT_PATH` to a copy on the Linux filesystem.
+- `frontend/npm run build` fails under WSL because `node_modules` was installed
+  on Windows and contains only `@rollup/rollup-win32-*` binaries. `tsc -b` and
+  `eslint` both pass; CI's `npm ci` on Linux installs the correct binary.

@@ -27,9 +27,21 @@ jobs:
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
 
+      # The deployed image ships Node so ESLint can analyse JavaScript. The
+      # evaluation gate below must run in that same configuration: without
+      # ESLint, JavaScript defect detection falls from 100% to 30%, because the
+      # fallback rules cover only a few of the checks ESLint provides.
+      - name: Set up Node 20 (ESLint for JavaScript analysis)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install ESLint
+        run: npm ci || npm install
+
       - name: Lint with flake8
         run: |
-          flake8 model/ scripts/ --max-line-length=120 \
+          flake8 model/ scripts/ evals/ tests/ --max-line-length=120 \
             --extend-ignore=E203,W503 \
             --exclude=model/service/__pycache__
 
@@ -38,6 +50,21 @@ jobs:
 
       - name: Run integration tests
         run: pytest tests/test_api.py -v --tb=short
+
+      - name: Pipeline evaluation (regression gate)
+        run: |
+          python evals/run_pipeline_eval.py --out /tmp/pipeline_eval.json
+          python - <<'PY'
+          import json, sys
+          r = json.load(open("/tmp/pipeline_eval.json"))["overall"]
+          fp, det = r["false_positive_rate"], r["detection_rate"]
+          print(f"false positive rate {fp:.1%} | detection rate {det:.1%}")
+          # Budgets, not targets. Measured at 4.9% / 100% when set.
+          if fp > 0.15:
+              sys.exit(f"REGRESSION: false positive rate {fp:.1%} exceeds the 15% budget")
+          if det < 0.85:
+              sys.exit(f"REGRESSION: detection rate {det:.1%} below the 85% floor")
+          PY
 
   # ── Frontend lint + build ──────────────────────────────────────────────────
   frontend:

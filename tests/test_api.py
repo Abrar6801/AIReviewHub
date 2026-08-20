@@ -1,5 +1,4 @@
 """Integration tests for the FastAPI review service."""
-import pytest
 from fastapi.testclient import TestClient
 from model.service.main import app
 

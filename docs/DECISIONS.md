@@ -191,6 +191,31 @@ response or leak the scaffolding.
 
 ---
 
+## D11 — JavaScript coverage depends on ESLint far more than Python's does on ruff
+
+Found while wiring the evaluation gate into CI. The Python job had no Node
+installed, so ESLint never resolved, and the gate failed:
+
+| Configuration | JS detection | Overall detection |
+|---|---|---|
+| ESLint present | 100% | 100% |
+| ESLint absent (rules only) | **30%** | 65% |
+
+The fallback rules catch 3 of 10 JavaScript defect cases. They cover off-by-one,
+assignment-in-condition and float equality; they do not cover duplicate keys,
+duplicate switch cases, `NaN` comparison, invalid `typeof` strings, unreachable
+code, or self-comparison — all of which ESLint checks.
+
+Python degrades far better: pyflakes runs in-process and cannot go missing, so
+Python detection stays at 100% either way.
+
+**Decision.** CI installs Node before the evaluation step, so the gate measures
+the configuration the Docker image actually ships. Degrading to rules-only is a
+real fallback for availability, but it is not equivalent coverage, and the
+numbers now say so explicitly rather than implying the rules are a substitute.
+
+---
+
 ## Still open
 
 - **Detection rate is measured against 20 hand-written defects.** 100% on that
@@ -205,3 +230,7 @@ response or leak the scaffolding.
 - **The Python baseline model has still not been retrained** against the current
   label scheme. Until it is, `AIREVIEWHUB_BACKEND=baseline` is unusable for
   Python.
+- **JavaScript has no in-process analyser.** ESLint is a Node subprocess, so a
+  deployment without Node loses 70% of JavaScript detection (D11). A Rust-based
+  linter such as oxlint would remove the Node dependency the way ruff removed
+  the pylint subprocess.
