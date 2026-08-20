@@ -12,6 +12,13 @@ services:
         value: static
       - key: AIREVIEWHUB_CORS_ORIGINS
         sync: false
+      # Render terminates TLS at its edge, so request.client.host is Render's
+      # proxy for every request. Without this the rate limiter buckets all
+      # traffic together.
+      - key: AIREVIEWHUB_TRUST_PROXY
+        value: "true"
+      - key: AIREVIEWHUB_TRUSTED_PROXY_HOPS
+        value: "1"
       - key: AIREVIEWHUB_RATE_LIMIT
         value: "60"
       - key: AIREVIEWHUB_CACHE_SIZE

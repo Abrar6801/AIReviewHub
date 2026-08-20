@@ -51,5 +51,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/health')"
 
+# Single worker is deliberate: the response cache and the rate-limit table are
+# process-local dicts. With 2 workers each holds independent state, so the
+# advertised rate limit doubles and the cache hit rate halves. --proxy-headers
+# lets uvicorn populate the forwarded client address for the limiter.
 CMD ["python", "-m", "uvicorn", "model.service.main:app", \
-     "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+     "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers"]

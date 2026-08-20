@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -17,14 +18,15 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from dotenv import load_dotenv
-load_dotenv()
-
 import numpy as np
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
+
+# Must run before the module-level os.environ reads in the config block below.
+load_dotenv()
 
 # ---------- logging ----------
 logging.basicConfig(
@@ -60,6 +62,16 @@ CACHE_SIZE = int(os.environ.get("AIREVIEWHUB_CACHE_SIZE", "256"))
 ANALYSIS_TIMEOUT = int(os.environ.get("AIREVIEWHUB_ANALYSIS_TIMEOUT", "15"))
 MAX_FINDINGS = int(os.environ.get("AIREVIEWHUB_MAX_FINDINGS", "10"))
 
+# Only trust X-Forwarded-For when we are actually behind a reverse proxy we
+# control. Left on by default anywhere, the header is client-supplied and the
+# rate limiter becomes trivially bypassable by spoofing it.
+TRUST_PROXY = os.environ.get("AIREVIEWHUB_TRUST_PROXY", "false").lower() in {"1", "true", "yes"}
+# Number of trusted proxy hops in front of this service. Proxies append the
+# peer they saw, so the real client is the Nth entry from the right.
+TRUSTED_PROXY_HOPS = max(1, int(os.environ.get("AIREVIEWHUB_TRUSTED_PROXY_HOPS", "1")))
+# How often to sweep idle IPs out of the rate-limit table.
+RATE_PRUNE_INTERVAL = int(os.environ.get("AIREVIEWHUB_RATE_PRUNE_INTERVAL", "300"))
+
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.1-8b-instant")
 
@@ -74,8 +86,49 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=int(os.environ.get("AIREVIEWHUB_WORKE
 _START_TIME = time.time()
 
 # ---------- rate limiter ----------
+# NOTE: this table is process-local. Running more than one uvicorn worker gives
+# each worker an independent table, so the effective limit becomes
+# MAX_RPM * workers. The Dockerfile therefore starts a single worker. Scaling
+# horizontally requires moving this state to Redis or similar.
 _rate_windows: dict = defaultdict(list)
 _rate_lock = threading.Lock()
+_last_prune = time.time()
+
+
+def _client_ip(request: Request) -> str:
+    """Resolve the caller's address, honouring X-Forwarded-For only behind a
+    proxy we trust.
+
+    Every request arriving through a reverse proxy carries the proxy's address
+    as request.client.host, so without this every caller shares one bucket and
+    the limiter either does nothing or locks out everyone at once.
+
+    Proxies append the peer address they observed, so with N trusted hops the
+    genuine client is the Nth entry counting from the right. Entries further
+    left are supplied by the caller and cannot be trusted.
+    """
+    if TRUST_PROXY:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            parts = [h.strip() for h in forwarded.split(",") if h.strip()]
+            if parts:
+                return parts[-min(TRUSTED_PROXY_HOPS, len(parts))]
+    return request.client.host if request.client else "unknown"
+
+
+def _prune_rate_windows(now: float) -> None:
+    """Drop IPs with no recent calls. Caller must hold _rate_lock.
+
+    Without this, _rate_windows keeps one entry per address seen since process
+    start and grows without bound.
+    """
+    global _last_prune
+    if now - _last_prune < RATE_PRUNE_INTERVAL:
+        return
+    cutoff = now - 60.0
+    for ip in [ip for ip, calls in _rate_windows.items() if not any(t > cutoff for t in calls)]:
+        del _rate_windows[ip]
+    _last_prune = now
 
 
 def _is_rate_limited(client_ip: str) -> bool:
@@ -84,6 +137,7 @@ def _is_rate_limited(client_ip: str) -> bool:
     now = time.time()
     cutoff = now - 60.0
     with _rate_lock:
+        _prune_rate_windows(now)
         calls = [t for t in _rate_windows[client_ip] if t > cutoff]
         if len(calls) >= MAX_RPM:
             _rate_windows[client_ip] = calls
@@ -314,16 +368,6 @@ def rule_classify(code: str, lang: str) -> tuple:
         if p.search(code):
             ls, le = _find_line(code, p)
             return "bug", "Assignment inside `if` condition; use `===` for comparison.", ls, le
-
-        p = re.compile(r"\btotal\s*\+=\s*value\b")
-        if p.search(code):
-            ls, le = _find_line(code, p)
-            return "bug", "Variable `value` appears undefined; did you mean `arr[i]`?", ls, le
-
-        p = re.compile(r"function\s+firstPositive")
-        if p.search(code) and "return n" not in code:
-            ls, le = _find_line(code, p)
-            return "bug", "Function `firstPositive` never returns the found positive value.", ls, le
 
         p = re.compile(r"\bvar\s+\w+")
         if p.search(code):
@@ -716,6 +760,10 @@ app = FastAPI(
     description="AI-assisted code review for Python & JavaScript.",
 )
 
+# Exact paths that bypass API-key auth. Previously this was
+# path.endswith("/health"), a substring test standing in for a route match.
+_AUTH_EXEMPT_PATHS = {"/v1/health"}
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -727,13 +775,15 @@ app.add_middleware(
 
 @app.middleware("http")
 async def _security_middleware(request: Request, call_next):
-    if API_KEY and not request.url.path.endswith("/health"):
-        if request.headers.get("X-API-Key", "") != API_KEY:
+    if API_KEY and request.url.path not in _AUTH_EXEMPT_PATHS:
+        # compare_digest keeps the comparison constant-time so the key cannot be
+        # recovered by timing successive requests.
+        if not secrets.compare_digest(request.headers.get("X-API-Key", ""), API_KEY):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key."},
             )
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     if _is_rate_limited(client_ip):
         return JSONResponse(
             status_code=429,
@@ -887,8 +937,16 @@ def _run_review(req: SnippetReq) -> ReviewResp:
                 model, thresholds = pair
                 raw_probs = model.predict_proba([code])[0]
                 classes = list(model.classes_)
-                over = [(raw_probs[i], c) for i, c in enumerate(classes) if raw_probs[i] >= float(thresholds.get(c, 0.5))]
-                prob, label = max(over) if over else (float(raw_probs[int(np.argmax(raw_probs))]), classes[int(np.argmax(raw_probs))])
+                over = [
+                    (raw_probs[i], c)
+                    for i, c in enumerate(classes)
+                    if raw_probs[i] >= float(thresholds.get(c, 0.5))
+                ]
+                if over:
+                    prob, label = max(over)
+                else:
+                    best = int(np.argmax(raw_probs))
+                    prob, label = float(raw_probs[best]), classes[best]
                 raw_findings.append({
                     "line": 1, "end_line": total_lines,
                     "message": _template_explain(label, lang),
