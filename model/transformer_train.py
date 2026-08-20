@@ -36,7 +36,27 @@ BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATASETS_DIR = os.path.join(BASE, "datasets")
 MODELS_DIR = os.path.join(BASE, "models")
 
-LABELS = ["clean", "style", "bug"]
+# Labels are derived from the training split rather than hardcoded.
+#
+# A hardcoded ["clean", "style", "bug"] is what produced the phantom `style`
+# class: the label vanished from the data when a file-writing bug made flake8
+# flag every file (see docs/DECISIONS.md), but the constant stayed, so models
+# were built with a three-way head whose middle class had zero examples and
+# every macro-F1 was averaged over a class that could never be predicted.
+DEFAULT_LABELS = ["clean", "style", "bug"]
+
+
+def labels_from_rows(rows, fallback=None):
+    """Return the label set actually present, in a stable order."""
+    present = {r["label"] for r in rows if r.get("label")}
+    ordered = [lbl for lbl in DEFAULT_LABELS if lbl in present]
+    ordered += sorted(present - set(ordered))
+    if not ordered:
+        return list(fallback or DEFAULT_LABELS)
+    return ordered
+
+
+LABELS = list(DEFAULT_LABELS)  # replaced in main() once the data is loaded
 LABEL2ID = {label: i for i, label in enumerate(LABELS)}
 ID2LABEL = {i: label for label, i in LABEL2ID.items()}
 
@@ -120,6 +140,16 @@ def main():
     ds = build_dataset(lang)
     if len(ds["train"]) == 0:
         raise SystemExit(f"No training rows for lang={lang}")
+
+    # Fix the label set to what the data actually contains, so the head is not
+    # built with a class that has no examples.
+    global LABELS, LABEL2ID, ID2LABEL
+    with open(os.path.join(DATASETS_DIR, "train.jsonl"), encoding="utf-8") as fh:
+        train_rows = [json.loads(line) for line in fh if line.strip()]
+    LABELS = labels_from_rows([r for r in train_rows if r.get("lang") == lang])
+    LABEL2ID = {label: i for i, label in enumerate(LABELS)}
+    ID2LABEL = {i: label for label, i in LABEL2ID.items()}
+    print(f"[INFO] label set from data: {LABELS}")
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForSequenceClassification.from_pretrained(

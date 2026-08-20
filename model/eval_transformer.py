@@ -28,7 +28,23 @@ BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATASETS_DIR = os.path.join(BASE, "datasets")
 MODELS_DIR = os.path.join(BASE, "models")
 
-LABELS = ["clean", "style", "bug"]
+# Label order used for display. The set actually scored is narrowed at runtime
+# to the labels present in the test split — see _present_labels below.
+#
+# Scoring against a hardcoded three-class list is why every macro-F1 in this
+# repo was depressed: `style` has zero rows in every split, so it contributed a
+# guaranteed 0.0 to the average. The JavaScript transformer's reported 0.573
+# macro-F1 is 0.860 when computed over the classes that exist.
+DEFAULT_LABELS = ["clean", "style", "bug"]
+LABELS = list(DEFAULT_LABELS)
+
+
+def _present_labels(y_true, y_pred):
+    """Labels with at least one true or predicted instance, in display order."""
+    seen = set(y_true) | set(y_pred)
+    ordered = [lbl for lbl in DEFAULT_LABELS if lbl in seen]
+    ordered += sorted(seen - set(ordered))
+    return ordered or list(DEFAULT_LABELS)
 
 
 def load_jsonl(path):
@@ -76,14 +92,18 @@ def eval_lang(lang: str):
             y_probs.append(p)
 
     print(f"\n=== {lang.upper()} TRANSFORMER TEST REPORT ===")
-    print(classification_report(y_true, y_pred, labels=LABELS, digits=3, zero_division=0))
+    labels = _present_labels(y_true, y_pred)
+    dropped = [lbl for lbl in DEFAULT_LABELS if lbl not in labels]
+    if dropped:
+        print(f"[NOTE] excluded from scoring (no rows in this split): {dropped}")
+    print(classification_report(y_true, y_pred, labels=labels, digits=3, zero_division=0))
 
     print(f"\n=== {lang.upper()} CONFUSION MATRIX (rows=true, cols=pred) ===")
-    cm = confusion_matrix(y_true, y_pred, labels=LABELS)
-    header = f"{'':>10}" + "".join(f"{lbl:>10}" for lbl in LABELS)
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+    header = f"{'':>10}" + "".join(f"{lbl:>10}" for lbl in labels)
     print(header)
     for i, row in enumerate(cm):
-        print(f"{LABELS[i]:>10}" + "".join(f"{v:>10}" for v in row))
+        print(f"{labels[i]:>10}" + "".join(f"{v:>10}" for v in row))
 
     # Per-language breakdown (if lang column present)
     langs_in_data = sorted(set(r.get("lang", lang) for r in rows))
@@ -98,7 +118,7 @@ def eval_lang(lang: str):
             print(f"  {sub_lang}: macro-F1={f1:.3f} (n={len(indices)})")
 
     prec, rec, f1, _ = precision_recall_fscore_support(
-        y_true, y_pred, labels=LABELS, average="macro", zero_division=0
+        y_true, y_pred, labels=labels, average="macro", zero_division=0
     )
 
     # Error analysis — show 5 most confidently wrong predictions
