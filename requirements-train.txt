@@ -1,0 +1,22 @@
+# Training and dataset-building dependencies.
+#
+# Not installed in the serving image. Install alongside the serving deps when
+# you need to rebuild the dataset or retrain a model:
+#
+#   pip install -r requirements.txt -r requirements-train.txt
+
+-r requirements.txt
+
+# --- transformer training (model/transformer_train.py, eval_transformer.py) ---
+torch==2.4.1
+transformers==4.46.3
+
+# --- dataset collection and analysis (download_hf_dataset.py, scripts/) ---
+datasets==2.21.0
+pandas==2.2.3
+tqdm==4.66.5
+
+# --- linters used to label the dataset, not to serve requests ---
+flake8==7.1.1
+mccabe==0.7.0
+pycodestyle==2.12.1
