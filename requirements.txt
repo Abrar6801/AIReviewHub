@@ -10,8 +10,11 @@ uvicorn[standard]==0.32.0
 python-dotenv==1.0.1
 
 # --- static analysers used by the review pipeline ---
+# pyflakes runs in-process; ruff is a native binary invoked over stdin.
+# ruff replaced pylint: ~0.016s vs ~0.55s on the same snippet, no interpreter
+# boot, no temp file.
 pyflakes==3.2.0
-pylint>=3.0.0
+ruff>=0.6.0
 
 # --- LLM explanation backend ---
 groq>=0.9.0
