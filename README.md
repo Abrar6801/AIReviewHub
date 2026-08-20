@@ -1,8 +1,58 @@
 # AIReviewHub – AI-Assisted Code Review Platform
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 AIReviewHub is a local, end‑to‑end pipeline for analyzing Python and JavaScript code snippets. It trains ML models to detect **bugs**, **style issues**, and **clean code**, and serves explainable feedback through a FastAPI backend and a React + Monaco frontend.
 
 The project is organized in **phases** that correspond to a typical ML system lifecycle, from data collection to advanced transformer models and evaluation.
+
+---
+
+## Measured results
+
+The numbers below come from `evals/run_pipeline_eval.py`, which scores the
+analysis path that actually serves requests. Raw output is committed under
+`results/`.
+
+**Evaluation set** — 164 real functions mined from ten permissively-licensed
+libraries (requests, click, httpx, black, typer, lodash, axios, express, chalk,
+got) plus 20 defect cases written by hand. Deliberately not CodeSearchNet: the
+training splits come from there.
+
+| Metric | Value | Meaning |
+|---|---|---|
+| False positive rate | **4.9%** | Real library functions drawing a bug finding (8/164) |
+| Detection rate | **100%** | Seeded defects found (20/20) |
+| Line accuracy | **90%** | Of those detected, flagged on the exact line |
+| Latency p50 / p95 | **12 ms / 412 ms** | Analysis only, excluding the LLM call |
+
+The false positive rate was **80.5%** before fragment-aware analysis was added.
+Static analysers assume a complete module, so every reference to a module-level
+import in a pasted function was reported as an undefined-name bug. See
+[`docs/DECISIONS.md`](docs/DECISIONS.md) D6.
+
+### Classifier results, for reference
+
+These models are **not** in the serving path. Measured on the held-out split:
+
+| Model | Python | JavaScript |
+|---|---|---|
+| TF-IDF + LogisticRegression | 0.229 macro-F1 | **0.911 macro-F1** |
+| Fine-tuned transformer | 0.426 macro-F1 | 0.573 macro-F1 |
+
+The cheap baseline beat fine-tuned GraphCodeBERT on JavaScript, so the cheap one
+was kept and the transformers were benched. The Python baseline is broken for a
+known and documented reason (D2). Neither number should be read without
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+### Reproducing
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+GITHUB_TOKEN=... python evals/mine_corpus.py --per-lang 110
+python evals/build_golden.py
+python evals/run_pipeline_eval.py
+```
 
 ---
 

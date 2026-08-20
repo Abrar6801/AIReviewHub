@@ -14,7 +14,7 @@ import {
 import Editor from "@monaco-editor/react";
 import type { OnMount } from "@monaco-editor/react";
 import { health, reviewSnippet } from "../api/client";
-import type { Lang, ReviewResp, Finding } from "../api/schema";
+import type { Lang, Mode, ReviewResp, Finding } from "../api/schema";
 import FindingsList from "./FindingsList";
 
 type EditorInstance = Parameters<OnMount>[0];
@@ -33,6 +33,7 @@ export default function CodeReviewForm() {
   const [resp, setResp] = useState<ReviewResp | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [models, setModels] = useState<string[] | null>(null);
+  const [mode, setMode] = useState<Mode>("PRO");
 
   const editorRef = useRef<EditorInstance | null>(null);
   const monacoRef = useRef<MonacoInstance | null>(null);
@@ -89,7 +90,7 @@ export default function CodeReviewForm() {
     setLoading(true);
     setResp(null);
     try {
-      const r = await reviewSnippet({ lang, code, mode: "PRO" });
+      const r = await reviewSnippet({ lang, code, mode });
       setResp(r);
       applyHighlights(r.findings);
     } catch (e: unknown) {
@@ -144,6 +145,24 @@ export default function CodeReviewForm() {
               >
                 <MenuItem value="python">Python</MenuItem>
                 <MenuItem value="javascript">JavaScript</MenuItem>
+              </TextField>
+
+              <TextField
+                select
+                label="Detail"
+                size="small"
+                value={mode}
+                onChange={(e) => setMode(e.target.value as Mode)}
+                sx={{ width: 200 }}
+                helperText={
+                  mode === "BEGINNER"
+                    ? "Plain-language, top 3 issues"
+                    : "Full detail, with rule IDs"
+                }
+                inputProps={{ "aria-label": "Select review detail level" }}
+              >
+                <MenuItem value="BEGINNER">Beginner</MenuItem>
+                <MenuItem value="PRO">Pro</MenuItem>
               </TextField>
 
               <Button
