@@ -1,0 +1,172 @@
+{
+  "overall": {
+    "rows": 184,
+    "clean_rows": 164,
+    "clean_rows_with_bug_finding": 132,
+    "false_positive_rate": 0.8049,
+    "defect_rows": 20,
+    "detected": 20,
+    "detection_rate": 1.0,
+    "exact_line": 18,
+    "line_accuracy": 0.9,
+    "latency_ms_p50": 9.9,
+    "latency_ms_p95": 318.6
+  },
+  "per_language": {
+    "python": {
+      "clean_rows": 102,
+      "clean_rows_with_bug": 93,
+      "false_positive_findings": 335,
+      "defect_rows": 10,
+      "detected": 10,
+      "exact_line": 10,
+      "false_positive_rate": 0.9118,
+      "detection_rate": 1.0,
+      "line_accuracy": 1.0
+    },
+    "javascript": {
+      "clean_rows": 62,
+      "clean_rows_with_bug": 39,
+      "false_positive_findings": 139,
+      "defect_rows": 10,
+      "detected": 10,
+      "exact_line": 8,
+      "false_positive_rate": 0.629,
+      "detection_rate": 1.0,
+      "line_accuracy": 0.8
+    }
+  },
+  "findings_by_tool": {
+    "pyflakes": 335,
+    "eslint": 157,
+    "ruff": 114,
+    "rules": 5
+  },
+  "false_positives_by_rule": {
+    "pyflakes": 334,
+    "eslint": 139,
+    "PLW2901": 1
+  },
+  "worst_offenders": [
+    {
+      "id": "javascript-0115",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "lib/fp/build-modules.js",
+        "ref": "main",
+        "symbol": "build",
+        "license": "MIT"
+      },
+      "n_bugs": 17,
+      "sample": "no-undef: 'path' is not defined."
+    },
+    {
+      "id": "python-0048",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "post",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 14,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0049",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "put",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 14,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0050",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "patch",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 14,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0045",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "get",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 10,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0046",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "options",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 10,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0047",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "head",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 10,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "python-0051",
+      "source": {
+        "repo": "encode/httpx",
+        "path": "httpx/_api.py",
+        "ref": "master",
+        "symbol": "delete",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 10,
+      "sample": "undefined name 'URL'"
+    },
+    {
+      "id": "javascript-0114",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "lib/fp/build-modules.js",
+        "ref": "main",
+        "symbol": "getTemplate",
+        "license": "MIT"
+      },
+      "n_bugs": 9,
+      "sample": "no-undef: '_' is not defined."
+    },
+    {
+      "id": "python-0027",
+      "source": {
+        "repo": "pallets/click",
+        "path": "examples/colors/colors.py",
+        "ref": "main",
+        "symbol": "cli",
+        "license": "BSD-3-Clause"
+      },
+      "n_bugs": 8,
+      "sample": "undefined name 'all_colors'"
+    }
+  ]
+}

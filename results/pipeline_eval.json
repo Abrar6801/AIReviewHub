@@ -1,0 +1,150 @@
+{
+  "overall": {
+    "rows": 184,
+    "clean_rows": 164,
+    "clean_rows_with_bug_finding": 8,
+    "false_positive_rate": 0.0488,
+    "defect_rows": 20,
+    "detected": 20,
+    "detection_rate": 1.0,
+    "exact_line": 18,
+    "line_accuracy": 0.9,
+    "latency_ms_p50": 11.9,
+    "latency_ms_p95": 339.3
+  },
+  "per_language": {
+    "python": {
+      "clean_rows": 102,
+      "clean_rows_with_bug": 2,
+      "false_positive_findings": 7,
+      "defect_rows": 10,
+      "detected": 10,
+      "exact_line": 10,
+      "false_positive_rate": 0.0196,
+      "detection_rate": 1.0,
+      "line_accuracy": 1.0
+    },
+    "javascript": {
+      "clean_rows": 62,
+      "clean_rows_with_bug": 6,
+      "false_positive_findings": 7,
+      "defect_rows": 10,
+      "detected": 10,
+      "exact_line": 8,
+      "false_positive_rate": 0.0968,
+      "detection_rate": 1.0,
+      "line_accuracy": 0.8
+    }
+  },
+  "findings_by_tool": {
+    "pyflakes": 335,
+    "eslint": 155,
+    "ruff": 88,
+    "rules": 6
+  },
+  "false_positives_by_rule": {
+    "UndefinedName": 5,
+    "eqeqeq": 4,
+    "PLW2901": 2,
+    "no-undef": 2,
+    "unicorn/no-computed-property-existence-check": 1
+  },
+  "worst_offenders": [
+    {
+      "id": "python-0083",
+      "source": {
+        "repo": "psf/black",
+        "path": "scripts/make_width_table.py",
+        "ref": "main",
+        "symbol": "main",
+        "license": "MIT"
+      },
+      "n_bugs": 5,
+      "sample": "undefined name 'join'"
+    },
+    {
+      "id": "python-0067",
+      "source": {
+        "repo": "psf/black",
+        "path": "action/main.py",
+        "ref": "main",
+        "symbol": "find_black_version_in_array",
+        "license": "MIT"
+      },
+      "n_bugs": 2,
+      "sample": "PLW2901: `for` loop variable `item` overwritten by assignment target"
+    },
+    {
+      "id": "javascript-0134",
+      "source": {
+        "repo": "axios/axios",
+        "path": "lib/adapters/fetch.js",
+        "ref": "v1.x",
+        "symbol": "getFetch",
+        "license": "MIT"
+      },
+      "n_bugs": 2,
+      "sample": "no-undef: 'seedCache' is not defined."
+    },
+    {
+      "id": "javascript-0102",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "fp/_baseConvert.js",
+        "ref": "main",
+        "symbol": "baseArity",
+        "license": "MIT"
+      },
+      "n_bugs": 1,
+      "sample": "eqeqeq: Expected '===' and instead saw '=='."
+    },
+    {
+      "id": "javascript-0103",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "fp/_baseConvert.js",
+        "ref": "main",
+        "symbol": "baseAry",
+        "license": "MIT"
+      },
+      "n_bugs": 1,
+      "sample": "eqeqeq: Expected '===' and instead saw '=='."
+    },
+    {
+      "id": "javascript-0106",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "fp/_baseConvert.js",
+        "ref": "main",
+        "symbol": "flatSpread",
+        "license": "MIT"
+      },
+      "n_bugs": 1,
+      "sample": "eqeqeq: Expected '!==' and instead saw '!='."
+    },
+    {
+      "id": "javascript-0121",
+      "source": {
+        "repo": "lodash/lodash",
+        "path": "lib/main/build-site.js",
+        "ref": "main",
+        "symbol": "repairMarkyHeaders",
+        "license": "MIT"
+      },
+      "n_bugs": 1,
+      "sample": "eqeqeq: Expected '!==' and instead saw '!='."
+    },
+    {
+      "id": "javascript-0159",
+      "source": {
+        "repo": "chalk/chalk",
+        "path": "source/index.js",
+        "ref": "main",
+        "symbol": "applyStyle",
+        "license": "MIT"
+      },
+      "n_bugs": 1,
+      "sample": "unicorn/no-computed-property-existence-check: Definition for rule 'unicorn/no-computed-property-existence-chec"
+    }
+  ]
+}

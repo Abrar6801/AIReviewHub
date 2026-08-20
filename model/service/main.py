@@ -477,6 +477,32 @@ def run_rules(code: str, lang: str, available_tools: frozenset = frozenset()) ->
 
 
 # ============================================================
+# FRAGMENT DETECTION
+# ============================================================
+
+_PY_IMPORT = re.compile(r"^\s*(?:import\s+\w|from\s+[\w.]+\s+import\b)", re.MULTILINE)
+_JS_IMPORT = re.compile(r"^\s*(?:import\s|export\s)|\brequire\s*\(", re.MULTILINE)
+
+
+def _is_fragment(code: str, lang: str) -> bool:
+    """True when the snippet appears to be an excerpt rather than a whole module.
+
+    Users paste single functions. Analysers assume a complete module, so every
+    reference to a module-level import or a sibling function is reported as an
+    undefined name. Measured on 164 functions taken from requests, click, httpx,
+    black, typer, lodash, axios, express, chalk and got, that one behaviour
+    produced 473 bug-severity findings and flagged 80% of working code.
+
+    A snippet with no imports of its own almost certainly relies on names
+    defined outside it, so unresolved names there are not evidence of a defect.
+    A snippet that does import is treated as self-contained, where an unresolved
+    name is much more likely to be a genuine typo.
+    """
+    pattern = _PY_IMPORT if lang == "python" else _JS_IMPORT
+    return not pattern.search(code)
+
+
+# ============================================================
 # STATIC ANALYSIS — PYTHON
 # ============================================================
 
@@ -622,10 +648,21 @@ def run_pyflakes(code: str) -> list:
                 "confidence": 0.98,
             }]
 
+        fragment = _is_fragment(code, "python")
         checker = pyflakes.checker.Checker(tree, "<snippet>")
         for msg in checker.messages:
             cls_name = type(msg).__name__
-            if cls_name in (
+            text = str(msg).split(":")[-1].strip()
+            confidence = 0.92
+
+            if cls_name in ("UndefinedName", "UndefinedExport") and fragment:
+                # No imports in the snippet, so this name almost certainly comes
+                # from module scope that was not pasted. Reporting it as a bug
+                # is the single largest source of false positives.
+                category, severity = "style", "LOW"
+                text = f"{text} (may be defined outside this snippet)"
+                confidence = 0.35
+            elif cls_name in (
                 "UndefinedName", "UndefinedExport", "UndefinedLocal",
                 "DuplicateArgument", "ImportShadowedByLoopVar",
             ):
@@ -637,11 +674,12 @@ def run_pyflakes(code: str) -> list:
             findings.append({
                 "line": msg.lineno,
                 "end_line": msg.lineno,
-                "message": str(msg).split(":")[-1].strip(),
+                "message": text,
                 "category": category,
                 "severity": severity,
                 "tool": "pyflakes",
-                "confidence": 0.92,
+                "rule_id": cls_name,
+                "confidence": confidence,
             })
     except Exception as exc:
         log.warning("pyflakes error: %s", exc)
@@ -765,21 +803,35 @@ def run_eslint(code: str):
         except json.JSONDecodeError:
             return None
 
+        fragment = _is_fragment(code, "javascript")
         findings = []
         for report in reports:
             for msg in report.get("messages", []):
                 sev = msg.get("severity", 1)
-                category = "bug" if sev == 2 else "style"
-                severity = "HIGH" if sev == 2 else "LOW"
                 rule = msg.get("ruleId") or "eslint"
+                text = f"{rule}: {msg.get('message', '')}"
+                confidence = 0.92
+
+                if rule == "no-undef" and fragment:
+                    # Same reasoning as pyflakes above: a pasted function
+                    # legitimately references imports and globals it does not
+                    # declare.
+                    category, severity = "style", "LOW"
+                    text += " (may be defined outside this snippet)"
+                    confidence = 0.35
+                else:
+                    category = "bug" if sev == 2 else "style"
+                    severity = "HIGH" if sev == 2 else "LOW"
+
                 findings.append({
                     "line": msg.get("line", 1),
                     "end_line": msg.get("endLine") or msg.get("line", 1),
-                    "message": f"{rule}: {msg.get('message', '')}",
+                    "message": text,
                     "category": category,
                     "severity": severity,
                     "tool": "eslint",
-                    "confidence": 0.92,
+                    "rule_id": rule,
+                    "confidence": confidence,
                 })
         return findings
 
