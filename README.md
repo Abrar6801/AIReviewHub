@@ -8,7 +8,9 @@ The project is organized in **phases** that correspond to a typical ML system li
 
 ## Repository Layout
 
-- `requirements.txt` – Python dependencies (data, ML, API, transformers).
+- `requirements.txt` – serving dependencies (API, static analysers, Groq, baseline).
+- `requirements-train.txt` – training/dataset dependencies (torch, transformers, datasets).
+- `requirements-dev.txt` – test and lint dependencies.
 - `download_hf_dataset.py` – Phase 1: download raw Python/JS code from `code_search_net`.
 - `scripts/`
   - `py_syntax_filter.py` – keep only syntactically valid Python files.

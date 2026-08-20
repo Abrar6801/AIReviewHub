@@ -61,14 +61,14 @@
 1. **Baseline (Fast)**
    - TF-IDF + Logistic Regression
    - Inference: ~50-100ms
-   - F1-score: ~85-90%
+   - Measured macro-F1: **0.911 JavaScript**, **0.229 Python** (see Results)
    - No GPU needed
 
 2. **Transformer (Accurate)**
    - CodeBERT for classification
    - CodeT5 for explanations
    - Inference: ~500-2000ms
-   - F1-score: ~90-95%
+   - Measured macro-F1: **0.573 JavaScript**, **0.426 Python** (see Results)
    - GPU recommended
 
 ---
@@ -171,7 +171,7 @@ Phase 6: Evaluation
 **Why use this?**
 - ✅ Fast (CPU, milliseconds)
 - ✅ Interpretable (can see which patterns matter)
-- ✅ Good accuracy (85-90% F1)
+- ✅ Strong on JavaScript (0.911 macro-F1 — it beat the fine-tuned transformer)
 - ✅ Works without GPU
 
 #### Transformer Model
@@ -190,7 +190,7 @@ Phase 6: Evaluation
    - Input: code → Output: "This has an off-by-one error because..."
 
 **Why use this?**
-- ✅ Better accuracy (90-95% F1)
+- ⚠️ Did **not** beat the baseline here — see Results for the measured numbers
 - ✅ Contextual understanding (understands variable scope, logic flow)
 - ✅ Natural language explanations
 - ❌ Slower (needs GPU for reasonable speed)
@@ -287,13 +287,62 @@ Frontend:
 **Performance (Baseline):**
 - Inference speed: 50-100ms per snippet
 - No GPU required
-- F1-score: ~85-90% (run `eval_baseline.py` for exact numbers)
+- Macro-F1: **0.911 JavaScript**, **0.229 Python** (`model/eval_baseline.py`)
 
 **Performance (Transformer):**
 - Inference speed: 500-2000ms per snippet
 - GPU recommended
-- F1-score: ~90-95%
+- Macro-F1: **0.573 JavaScript**, **0.426 Python** (`model/eval_transformer.py`)
 - Plus natural language explanations
+
+> Neither model is in the serving path. The deployed backend is
+> `AIREVIEWHUB_BACKEND=static` — pyflakes, pylint and ESLint, with Groq
+> generating the explanations. See "Why the models were benched" below.
+
+---
+
+## Why the models were benched
+
+This is the most useful thing to be able to talk through, so it is written down
+rather than left implicit in the code.
+
+**What happened.** Four transformers were fine-tuned: CodeBERT and
+GraphCodeBERT classifiers for Python and JavaScript, and two CodeT5 explanation
+generators. They were evaluated against the TF-IDF + LogisticRegression
+baseline on the same held-out split. On JavaScript the baseline won —
+0.911 macro-F1 against 0.860. So the expensive model was taken out of the
+serving path and the cheap one kept.
+
+**Why the Python numbers are bad.** `models/python/clf.pkl` was trained against
+a label scheme that no longer exists. Its `classes_` are `['bug', 'style']`,
+with no `clean` class, so it cannot correctly label any of the 401 clean test
+samples. The dataset was regenerated five days after that model was trained and
+it was never retrained. The JavaScript model survived because its
+`['bug', 'clean']` schema still matches.
+
+**Why the `clean` class vanished.** `download_hf_dataset.py` wrote each file
+with `f.write(code)` and no trailing newline. flake8 then emitted W292 ("no
+newline at end of file") on **every one of the 9,998 files**. Since the labeller
+marks a file `style` if it has any finding and `clean` otherwise, a one-byte
+file-writing detail erased an entire label class. The `style` class is still
+referenced in `id2label`, in the eval script's `LABELS`, and in the frontend
+enum, but has zero rows in every split — which is what drags the 3-class
+macro-F1 down.
+
+**Why the CodeT5 explainer was dropped.** It trained on the `explanations`
+field, which contains three distinct strings across the entire corpus. A
+seq2seq model given three targets can only ever produce three sentences. That
+is a labelling failure, not a tuning failure, and it is why an LLM generates
+the explanations instead.
+
+**What ships instead.** Deterministic rules, then pyflakes/pylint for Python
+and ESLint for JavaScript, then one batched Groq call that turns the raw
+findings into one sentence each, with a template fallback on any failure.
+
+**What is honestly still missing.** Every number above evaluates a classifier
+that is not in the request path. There is no measurement yet of the pipeline
+that actually answers requests — no line-level precision, no false-positive
+rate on clean code. A hand-labelled evaluation set is the next piece of work.
 
 ---
 
@@ -382,7 +431,11 @@ $env:AIREVIEWHUB_BACKEND = "transformer"
 ### Q1: How accurate is the model?
 
 **Answer:**
-> "The baseline achieves approximately 85-90% F1-score on the test set, which is good but not perfect. The transformer achieves 90-95%. Importantly, we prioritize precision over recall for bug detection—we'd rather miss a bug than flag clean code as buggy. You can adjust this by tuning decision thresholds."
+> "Measured on the held-out test set: the TF-IDF baseline gets 0.911 macro-F1 on JavaScript and the fine-tuned GraphCodeBERT gets 0.860 on the same split. The cheap model won, so that's the one that stayed.
+>
+> Python is a different story — the baseline scores 0.229, and I can tell you exactly why. The committed `models/python/clf.pkl` has `classes_ = ['bug', 'style']`. It has no `clean` class at all, so it cannot label the 401 clean test samples correctly. The dataset was regenerated with a different label scheme five days after that model was trained and it was never retrained.
+>
+> I'd also flag that these numbers come from synthetically injected bugs, so they measure pattern recognition on a known generator, not real-world bug detection. That's why what actually ships is static analysis plus an LLM, and why the next piece of work is a hand-labelled evaluation set."
 
 ### Q2: What types of bugs can it detect?
 
