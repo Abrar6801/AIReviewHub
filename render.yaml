@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: aireviewhub-api
+    env: docker
+    region: oregon
+    plan: free
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: AIREVIEWHUB_BACKEND
+        value: static
+      - key: AIREVIEWHUB_CORS_ORIGINS
+        sync: false
+      - key: AIREVIEWHUB_RATE_LIMIT
+        value: "60"
+      - key: AIREVIEWHUB_CACHE_SIZE
+        value: "256"
+      - key: AIREVIEWHUB_MAX_FINDINGS
+        value: "10"
+    healthCheckPath: /v1/health
+    autoDeploy: true

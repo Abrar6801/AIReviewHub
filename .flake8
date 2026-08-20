@@ -1,0 +1,21 @@
+[flake8]
+max-line-length = 120
+extend-ignore = E203,W503
+
+# Legacy one-liner style in training scripts (pre-existing code)
+per-file-ignores =
+    model/train_baseline.py: E401,E302,E305,E702,E701,E221,E231,E225,E741,F401
+    model/eval_baseline.py: E401,E302,E305,E702,E741,E231,E225
+    model/fit_thresholds.py: E741,W391
+
+exclude =
+    __pycache__,
+    .git,
+    node_modules,
+    dist,
+    build,
+    .venv,
+    venv,
+    data,
+    datasets,
+    models

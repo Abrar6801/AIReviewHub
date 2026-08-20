@@ -1,0 +1,40 @@
+version: "3.9"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - AIREVIEWHUB_BACKEND=${AIREVIEWHUB_BACKEND:-baseline}
+      - AIREVIEWHUB_CORS_ORIGINS=${AIREVIEWHUB_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      - AIREVIEWHUB_RATE_LIMIT=${AIREVIEWHUB_RATE_LIMIT:-60}
+      - AIREVIEWHUB_API_KEY=${AIREVIEWHUB_API_KEY:-}
+      - AIREVIEWHUB_CACHE_SIZE=${AIREVIEWHUB_CACHE_SIZE:-256}
+    volumes:
+      - ./models:/app/models:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://api:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
