@@ -343,6 +343,10 @@ class Rule(NamedTuple):
     severity: str
     message: str
     superseded_by: Optional[str] = None
+    #: Match against the raw source rather than the literal-masked copy. Set
+    #: this only for rules whose whole point is the content of a string, such
+    #: as comparing typeof against a quoted type name.
+    needs_literals: bool = False
 
 
 # Cap per rule so a file with fifty `var` declarations does not produce fifty
@@ -402,6 +406,7 @@ _RULES: tuple = (
         re.compile(r"typeof\s+\w+\s*===?\s*[\"\']object[\"\']"),
         "style", "LOW",
         '`typeof x === "object"` is also true for `null`; add an `x !== null` guard.',
+        needs_literals=True,
     ),
     Rule(
         "js-loose-equality", "javascript",
@@ -445,6 +450,100 @@ _RULES: tuple = (
 #     `total += value`), removed earlier in the P0 pass.
 
 
+def _mask_literals(code: str, lang: str) -> str:
+    """Blank out string and comment contents, preserving every offset.
+
+    The rules are regexes over raw text, so they match inside string literals
+    and comments. Measured on this repository's own pull request, that reported
+    the rule patterns in main.py and the fixtures in tests/test_rules.py as
+    off-by-one bugs.
+
+    Characters are replaced one-for-one with spaces and newlines are kept, so
+    line and column numbers are unchanged and findings still point at the right
+    place. The analysers (pyflakes, ruff, ESLint) parse properly and do not need
+    this; only the regex layer does.
+    """
+    if lang == "python":
+        return _mask_python(code)
+    if lang == "javascript":
+        return _mask_javascript(code)
+    return code
+
+
+def _blank(text: str) -> str:
+    """Same length, same line breaks, no content."""
+    return "".join("\n" if ch == "\n" else " " for ch in text)
+
+
+def _mask_python(code: str) -> str:
+    try:
+        import io
+        import tokenize
+    except ImportError:  # pragma: no cover
+        return code
+
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        # Unparseable input: leave it alone rather than corrupt the offsets.
+        return code
+
+    lines = code.splitlines(keepends=True)
+    for tok in tokens:
+        if tok.type not in (tokenize.STRING, tokenize.COMMENT):
+            continue
+        (srow, scol), (erow, ecol) = tok.start, tok.end
+        for row in range(srow, erow + 1):
+            idx = row - 1
+            if idx >= len(lines):
+                break
+            line = lines[idx]
+            start = scol if row == srow else 0
+            end = ecol if row == erow else len(line)
+            lines[idx] = line[:start] + _blank(line[start:end]) + line[end:]
+    return "".join(lines)
+
+
+def _mask_javascript(code: str) -> str:
+    """Character scanner for JS strings, template literals and comments."""
+    out = []
+    i, n = 0, len(code)
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            j = code.find("\n", i)
+            j = n if j == -1 else j
+            out.append(_blank(code[i:j]))
+            i = j
+        elif ch == "/" and nxt == "*":
+            j = code.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            out.append(_blank(code[i:j]))
+            i = j
+        elif ch in "\"'`":
+            quote = ch
+            j = i + 1
+            while j < n:
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if code[j] == quote:
+                    j += 1
+                    break
+                if code[j] == "\n" and quote != "`":
+                    break  # unterminated single-line string
+                j += 1
+            # Keep the delimiters so the text still looks like a string.
+            out.append(quote + _blank(code[i + 1:max(i + 1, j - 1)]) + (quote if j <= n else ""))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def run_rules(code: str, lang: str, available_tools: frozenset = frozenset()) -> list:
     """Apply every rule for `lang` and return one finding per match.
 
@@ -453,16 +552,18 @@ def run_rules(code: str, lang: str, available_tools: frozenset = frozenset()) ->
     first.
     """
     findings = []
+    masked = _mask_literals(code, lang)
     for rule in _RULES:
         if rule.lang != lang:
             continue
         if rule.superseded_by and rule.superseded_by in available_tools:
             continue
-        for i, match in enumerate(rule.pattern.finditer(code)):
+        haystack = code if rule.needs_literals else masked
+        for i, match in enumerate(rule.pattern.finditer(haystack)):
             if i >= _MAX_MATCHES_PER_RULE:
                 break
-            line = _line_of(code, match.start())
-            end_line = _line_of(code, max(match.start(), match.end() - 1))
+            line = _line_of(haystack, match.start())
+            end_line = _line_of(haystack, max(match.start(), match.end() - 1))
             findings.append({
                 "line": line,
                 "end_line": max(line, end_line),
@@ -871,6 +972,41 @@ def _dedup(raw_findings: list) -> list:
 
 
 # ============================================================
+# ANALYSIS
+# ============================================================
+
+def analyze_code(code: str, lang: str) -> list:
+    """Run every available analyser plus the rule registry over one unit of code.
+
+    Returns deduplicated raw findings, highest severity first. This is the whole
+    analysis stage: the snippet endpoint, the evaluation harness and the pull
+    request reviewer all go through here, so they cannot drift apart.
+
+    Analysers run before the rules so that a rule whose check is already covered
+    can stand down — but only when the analyser actually produced a report. See
+    run_rules() for why that distinction matters.
+    """
+    raw: list = []
+    available: set = set()
+
+    if lang == "python":
+        raw.extend(run_pyflakes(code))
+        available.add("pyflakes")
+        ruff_out = run_ruff(code)
+        if ruff_out is not None:
+            raw.extend(ruff_out)
+            available.add("ruff")
+    elif lang == "javascript":
+        eslint_out = run_eslint(code)
+        if eslint_out is not None:
+            raw.extend(eslint_out)
+            available.add("eslint")
+
+    raw.extend(run_rules(code, lang, frozenset(available)))
+    return _dedup(raw)
+
+
+# ============================================================
 # LEGACY ML HELPERS (kept for BACKEND=baseline/transformer)
 # ============================================================
 
@@ -1107,30 +1243,9 @@ def _run_review(req: SnippetReq) -> ReviewResp:
 
     raw_findings: list = []
 
-    # ── Step 1: static analysis ──
-    # Runs before the rules so we know which analysers were available; any rule
-    # a present analyser already covers is then skipped rather than duplicated.
-    # A tool counts as available only when it actually produced a report. A tool
-    # that resolved but failed to execute must NOT suppress the fallback rules,
-    # or a broken analyser silently removes coverage instead of degrading to it.
-    available_tools: set = set()
+    # ── Steps 1-2: analysers, then rules ──
     if BACKEND in ("static", "hybrid"):
-        if lang == "python":
-            raw_findings.extend(run_pyflakes(code))
-            available_tools.add("pyflakes")
-            ruff_out = run_ruff(code)
-            if ruff_out is not None:
-                raw_findings.extend(ruff_out)
-                available_tools.add("ruff")
-        elif lang == "javascript":
-            eslint_out = run_eslint(code)
-            if eslint_out is not None:
-                raw_findings.extend(eslint_out)
-                available_tools.add("eslint")
-
-    # ── Step 2: deterministic rules ──
-    if BACKEND in ("static", "hybrid"):
-        raw_findings.extend(run_rules(code, lang, frozenset(available_tools)))
+        raw_findings.extend(analyze_code(code, lang))
 
     # ── Step 3: legacy ML (baseline / transformer) ──
     if BACKEND in ("baseline", "transformer"):

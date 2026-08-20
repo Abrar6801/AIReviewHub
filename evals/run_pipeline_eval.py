@@ -31,31 +31,10 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from model.service.main import (  # noqa: E402
-    _dedup, run_eslint, run_pyflakes, run_rules, run_ruff,
-)
+from model.service.main import analyze_code  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
-
-
-def analyse(code: str, lang: str) -> list:
-    """Mirror the analysis stage of model.service.main._run_review."""
-    raw, tools = [], set()
-    if lang == "python":
-        raw.extend(run_pyflakes(code))
-        tools.add("pyflakes")
-        out = run_ruff(code)
-        if out is not None:
-            raw.extend(out)
-            tools.add("ruff")
-    elif lang == "javascript":
-        out = run_eslint(code)
-        if out is not None:
-            raw.extend(out)
-            tools.add("eslint")
-    raw.extend(run_rules(code, lang, frozenset(tools)))
-    return _dedup(raw)
 
 
 def evaluate(rows: list) -> dict:
@@ -71,7 +50,7 @@ def evaluate(rows: list) -> dict:
     for row in rows:
         lang, code = row["lang"], row["code"]
         t0 = time.time()
-        findings = analyse(code, lang)
+        findings = analyze_code(code, lang)
         latencies.append((time.time() - t0) * 1000)
 
         bugs = [f for f in findings if f["category"] == "bug"]

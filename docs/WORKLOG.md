@@ -372,3 +372,102 @@ commit stood. Subsequent commands use absolute paths.
 - `frontend/npm run build` fails under WSL because `node_modules` was installed
   on Windows and contains only `@rollup/rollup-win32-*` binaries. `tsc -b` and
   `eslint` both pass; CI's `npm ci` on Linux installs the correct binary.
+
+---
+---
+
+# PR Review — Work Log
+
+Branch: `feat/pr-review` (stacked on `chore/p1-implementation`)
+
+Goal: move the analysis from a paste box to the place review actually happens.
+
+## Structure
+
+    model/review/diff.py   unified diff parsing, line/position mapping, scoping
+    model/review/pr.py     GitHub client, comment construction, CLI
+    .github/workflows/pr-review.yml
+
+`analyze_code()` was extracted into `model/service/main.py` first. The service
+and the eval harness already had near-identical copies of the analysis stage and
+the reviewer would have been a third; all three now call one function.
+
+## Decisions
+
+**Analyse whole files, scope afterwards.** The alternative — analysing hunks —
+would have walked straight back into D6: a hunk is a fragment, and fragments are
+what produced the 80% false positive rate. Fetching full file contents costs one
+API call per changed file and makes the analysers behave as designed.
+
+**Parser tests run against real `git diff` output.** Hand-written fixtures omit
+what actually breaks parsers. The generated cases caught renames, `/dev/null`
+sides, multi-hunk files and `\\ No newline at end of file`.
+
+**`pull_request`, not `pull_request_target`.** The latter combines a write token
+with checked-out PR code. ESLint is installed pinned from the registry rather
+than the PR's `package.json`, so a pull request cannot inject install scripts.
+
+## Errors encountered (continued)
+
+### E11 — A mangled expression left in `format_comment`
+
+**Symptom:** a line reading
+`f"..." + (f" · `{rule}`" for _ in [0]).__next__() if False else (...)`.
+
+**Assessment:** leftover from a botched edit. It evaluated correctly — the
+`if False` selected the sane branch — so no test would have caught it, and it
+would have been indefensible in review.
+
+**Resolution:** replaced with the one-line conditional it was trying to be.
+Worth recording because "the tests pass" did not make it acceptable.
+
+### E12 — JSON-decoding a non-JSON media type
+
+**Symptom:** `json.decoder.JSONDecodeError: Extra data: line 1 column 3` on the
+first dry run against a real pull request.
+
+**Diagnosis:** `_request` special-cased `application/vnd.github.v3.diff` for raw
+text but not `application/vnd.github.raw`, which file contents use, so raw
+Python source was handed to `json.loads`.
+
+**Why the stubs missed it:** every unit test injects a fake client, so the HTTP
+layer was never exercised. This is the class of bug only a real call finds.
+
+**Resolution:** return text for any media type that is not
+`application/vnd.github+json`, rather than enumerating the raw ones.
+
+### E13 — The tool's first review of its own pull request was mostly wrong
+
+**Symptom:** six comments on PR #2; five were false positives.
+
+**Diagnosis, two independent causes.**
+
+1. Rules are regexes over raw text, so they matched inside string literals. The
+   worst case flagged `main.py:358` for an off-by-one — that line *is* the rule's
+   own regex pattern, written as a string.
+2. `tests/` was reviewed as production code. Those files contain deliberately
+   broken snippets as fixtures.
+
+**Resolution:** `_mask_literals()` blanks string and comment content before the
+regex layer runs, one character for one so line and column numbers are
+untouched; `SKIP_PATTERNS` excludes test, vendor and generated paths in the
+reviewer only.
+
+The masking created a genuine tension, caught by an existing test:
+`js-typeof-object-null` exists to inspect a quoted type name and stopped
+matching. Resolved with a per-rule `needs_literals` opt-out, plus a test
+asserting exactly one rule uses it — so adding another is a deliberate act.
+
+**Result: 6 comments to 2**, both genuine. Corpus metrics were unchanged at 4.9%,
+which says the corpus contains no string-literal or fixture cases. Recorded as an
+open item: extracted functions under-represent real repository content.
+
+## Verification
+
+| Gate | before | after |
+|---|---|---|
+| `pytest tests/` | 110 | **176** |
+| `flake8` (4 dirs) | exit 0 | exit 0 |
+| Pipeline false positive rate | 4.9% | 4.9% (unchanged) |
+| Detection rate | 100% | 100% |
+| Comments on this repo's own PR #2 | 6 (5 wrong) | **2 (both genuine)** |

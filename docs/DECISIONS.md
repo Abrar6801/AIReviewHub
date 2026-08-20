@@ -216,6 +216,81 @@ numbers now say so explicitly rather than implying the rules are a substitute.
 
 ---
 
+## D12 — Review pull requests, and comment only on changed lines
+
+**Decision.** `model/review/` reviews a pull request and posts findings as
+inline comments. `.github/workflows/pr-review.yml` runs it on every push to a
+PR.
+
+**Why it changes the project.** A review tool that only accepts pasted snippets
+is a demo. The same analysis attached to the place review actually happens is a
+product. Nothing about the analysers changed; what changed is where the output
+lands.
+
+**Analysis runs on the whole post-change file, scoping happens after.** A diff
+hunk is a fragment, and fragments are exactly what caused the 80% false positive
+rate in D6. Fetching the full file restores imports and sibling definitions, so
+the analysers behave as designed; `scope_to_diff()` then drops anything not on a
+line the pull request touched. Context for accuracy, diff scope for relevance.
+This is why the D6 heuristic is a fallback for the paste path rather than the
+primary mechanism.
+
+**Two coordinate systems.** GitHub wants `line` + `side="RIGHT"`; the older
+comment API wants `position`, an offset within a file's patch counting from the
+line after the first `@@`. Both are computed by the parser so callers never do
+that arithmetic. Parser tests run against diffs produced by real `git diff`,
+because hand-written fixtures quietly omit renames, `/dev/null` sides and the
+`\ No newline at end of file` marker.
+
+**`event: "COMMENT"`, never `REQUEST_CHANGES`.** A static analyser should inform
+a human reviewer, not block a merge on its own judgement.
+
+**`pull_request`, not `pull_request_target`.** `pull_request_target` runs with a
+write-scoped token while checking out the pull request's code, which is a
+well-known privilege-escalation path. ESLint is installed pinned from the
+registry rather than from the pull request's `package.json`, so a PR cannot
+introduce install scripts into the job.
+
+**Reruns replace rather than accumulate.** Every comment carries a hidden
+marker; earlier comments from this tool are deleted before posting, so pushing
+three times does not triple the comments. Human comments are never touched.
+
+---
+
+## D13 — Two precision defects found by running the tool on its own pull request
+
+Dry-running the reviewer against PR #2 produced six comments. Five were wrong,
+in two distinct ways.
+
+**Regexes matched inside string literals.** `main.py:358` was flagged for
+`range(len(x) - 1)` — that line *is* the rule's own pattern, inside a string.
+The rules are regexes over raw text and had no notion of syntax.
+
+*Fix:* `_mask_literals()` blanks string and comment contents before the rules
+run, replacing characters one-for-one with spaces and preserving newlines, so
+every line and column number is unchanged. The analysers parse properly and do
+not need this; only the regex layer does.
+
+A rule whose entire purpose is to inspect a string's contents — comparing
+`typeof` against a quoted type name — opts out with `needs_literals=True`. A
+test asserts that exactly one rule does, so adding another reintroduces the
+false positives deliberately rather than by accident.
+
+**Test fixtures were reviewed as if they were production code.** `tests/` is
+full of deliberately broken snippets that exist to exercise rules. Commenting on
+them is pure noise.
+
+*Fix:* `SKIP_PATTERNS` excludes test, vendor, generated and minified paths in
+the reviewer. The snippet API is unaffected — if you paste a fixture there, you
+asked for it.
+
+**Result on the same pull request: 6 comments to 2**, both of which are genuine
+`PLW0603` global-statement warnings. Corpus metrics were unchanged at 4.9% false
+positive rate, confirming the fix targeted a class of error the corpus did not
+contain — which is itself a finding about the corpus.
+
+---
+
 ## Still open
 
 - **Detection rate is measured against 20 hand-written defects.** 100% on that
@@ -234,3 +309,10 @@ numbers now say so explicitly rather than implying the rules are a substitute.
   deployment without Node loses 70% of JavaScript detection (D11). A Rust-based
   linter such as oxlint would remove the Node dependency the way ruff removed
   the pylint subprocess.
+- **The evaluation corpus contains no string-literal or fixture cases.** D13 was
+  found by hand, not by the harness, which means the corpus under-represents
+  real repository content. Adding files rather than extracted functions would
+  close that gap.
+- **No feedback signal.** Nothing records whether a posted comment was accepted,
+  so per-rule usefulness is still unmeasured. Reactions on review comments are
+  the obvious source.
