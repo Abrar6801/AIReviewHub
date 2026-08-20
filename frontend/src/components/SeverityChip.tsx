@@ -1,7 +1,21 @@
 import { Chip } from "@mui/material";
 
-export default function SeverityChip({ severity }: { severity: "LOW" | "MED" | "HIGH" }) {
-  const color =
-    severity === "HIGH" ? "error" : severity === "MED" ? "warning" : "default";
-  return <Chip size="small" label={severity} color={color as any} variant="outlined" />;
+type Severity = "LOW" | "MED" | "HIGH";
+type ChipColor = "default" | "warning" | "error";
+
+const COLOR_MAP: Record<Severity, ChipColor> = {
+  HIGH: "error",
+  MED: "warning",
+  LOW: "default",
+};
+
+export default function SeverityChip({ severity }: { severity: Severity }) {
+  return (
+    <Chip
+      size="small"
+      label={severity}
+      color={COLOR_MAP[severity] ?? "default"}
+      variant="outlined"
+    />
+  );
 }

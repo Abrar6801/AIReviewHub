@@ -1,14 +1,22 @@
-datasets==2.21.0
-tqdm==4.66.5
-python-dotenv==1.0.1
-pandas==2.2.3
-flake8==7.1.1
-mccabe==0.7.0
-pyflakes==3.2.0
-pycodestyle==2.12.1
-scikit-learn==1.5.2
+# Serving dependencies — everything the API needs at runtime, nothing else.
+#
+# Training and dataset-building dependencies live in requirements-train.txt.
+# They are deliberately excluded here: torch alone is ~700 MB on disk and the
+# deployed backend (AIREVIEWHUB_BACKEND=static) never imports it.
+
+# --- API ---
 fastapi==0.115.5
-uvicorn==0.32.0
+uvicorn[standard]==0.32.0
+python-dotenv==1.0.1
+
+# --- static analysers used by the review pipeline ---
+pyflakes==3.2.0
+pylint>=3.0.0
+
+# --- LLM explanation backend ---
+groq>=0.9.0
+
+# --- baseline (scikit-learn) backend, AIREVIEWHUB_BACKEND=baseline ---
+scikit-learn==1.5.2
 joblib==1.4.2
-transformers==4.46.3
-torch==2.4.1
+numpy>=1.26.0

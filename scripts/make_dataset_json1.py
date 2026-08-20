@@ -242,7 +242,6 @@ def main():
     n = len(balanced)
     n_train = int(n * TRAIN_RATIO)
     n_val = int(n * VAL_RATIO)
-    n_test = n - n_train - n_val
 
     train = balanced[:n_train]
     val = balanced[n_train : n_train + n_val]

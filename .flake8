@@ -1,0 +1,29 @@
+[flake8]
+max-line-length = 120
+extend-ignore = E203,W503
+
+# Legacy one-liner style in training scripts (pre-existing code)
+per-file-ignores =
+    model/train_baseline.py: E401,E302,E305,E702,E701,E221,E231,E225,E741,F401
+    model/eval_baseline.py: E401,E302,E305,E702,E741,E231,E225
+    model/fit_thresholds.py: E741,W391
+    scripts/inject_bugs_js.py: E401
+    scripts/inject_bugs_python.py: E401
+    scripts/js_collect_from_hf.py: W391
+    scripts/js_lint_export.py: E401,E302,E305,E501
+    scripts/py_lint_export.py: E401,E302,E305
+    scripts/py_syntax_filter.py: E401,E302,E305
+    scripts/stats_report.py: E401,E302,E305,E701
+    scripts/test_api.py: E402
+
+exclude =
+    __pycache__,
+    .git,
+    node_modules,
+    dist,
+    build,
+    .venv,
+    venv,
+    data,
+    datasets,
+    models
